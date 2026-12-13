@@ -207,6 +207,143 @@ public class AuctionScreen extends Screen {
         String prize = count > 1 ? count + "x " + base : base;
         ChimiMenuClient.auctionStack = sel == null ? ItemStack.EMPTY : sel.stack().copy();
 
+        ChimiMenuClient.queueAuction(prize, parseDuration(Config.I.aucDuration, 120), ChimiScreen.parseMoney(Config.I.aucMin), 0, 0);
+        status = "";
+    }
+
+    // ---------- build ----------
+    private boolean shownRunning;
+
+    private static boolean running() {
+        var a = ChimiMenuClient.auction;
+        return ChimiMenuClient.auctionPending() || (a != null && !a.isOver());
+    }
+
+    @Override
+    protected void init() {
+        if (MenuScale.apply(this)) { rebuildWidgets(); return; }
+        btns.clear();
+        searchBox = null;
+        nameBox = null;
+        pw = Math.min(width - 12, 440);
+        ph = Math.min(height - 12, 240);
+        px = (width - pw) / 2;
+        py = (height - ph) / 2;
+        lx = px + 14;
+        lw = 170;
+        rx = lx + lw + 14;
+        rw = px + pw - 14 - rx;
+        slotY = py + 26;
+        durY = py + 74;
+        chipY = durY + 22;
+        amtY = chipY + 28;
+        startY = amtY + 26;
+        toggleY = startY + 42;
+        boxHalf = (lw - 6) / 2;
+        searchY = showOptions ? py + 140 : py + 18;
+        listY = py + 42;
+        rows = Math.max(3, (ph - 80) / ROW_H);
+        listH = rows * ROW_H;
+        visibleRows = rows;
+        refilter();
+
+        click("Use held item", lx + 24, slotY + 18, 90, 12, false, K_LINK, AuctionScreen::useHeldItem);
+
+        durBox = field(lx, durY, lw, Config.I.aucDuration, v -> Config.I.aucDuration = v);
+        int cw = (lw - 8) / 5;
+        for (int i = 0; i < CHIP_SECONDS.length; i++) {
+            String label = CHIP_LABELS[i];
+            click(label, lx + i * (cw + 2), chipY, cw, 14, parseDuration(Config.I.aucDuration, 120) == CHIP_SECONDS[i], K_NORMAL,
+                    () -> Config.I.aucDuration = label);
+        }
+        minBox = field(lx, amtY, boxHalf, Config.I.aucMin, v -> Config.I.aucMin = v);
+        amtBox = field(lx + boxHalf + 6, amtY, boxHalf, String.valueOf(Config.I.aucCount), v -> Config.I.aucCount = parseCount(v));
+
+        shownRunning = running();
+        click(shownRunning ? "End auction" : "Start auction", lx, startY, lw, 20, true, K_START, () -> {
+            if (ChimiMenuClient.auctionPending()) ChimiMenuClient.cancelAuction();
+            else quickToggle(Minecraft.getInstance());
+        });
+        click("Sounds", lx, toggleY, 62, 12, Config.I.aucSounds, K_TOGGLE, () -> Config.I.aucSounds = !Config.I.aucSounds);
+        click("In world", lx + 66, toggleY, 66, 12, Config.I.aucHolo, K_TOGGLE, () -> Config.I.aucHolo = !Config.I.aucHolo);
+        click(showOptions ? "Items" : "Options", lx + 136, toggleY, 40, 12, false, K_LINK, () -> showOptions = !showOptions);
+
+        if (!showOptions) {
+            searchBox = field(rx, searchY, rw - 48, query, v -> { query = v; scroll = 0; refilter(); });
+            click("Mine", rx + rw - 44, searchY + 1, 44, 16, mineOnly, K_NORMAL, () -> { mineOnly = !mineOnly; scroll = 0; });
+            for (int i = 0; i < rows; i++) {
+                final int row = i;
+                addWidget(Button.builder(Component.empty(), b -> { pick(row); rebuildWidgets(); })
+                        .bounds(rx, listY + i * ROW_H, rw - 14, ROW_H).build());
+            }
+            click("^", rx + rw - 12, listY, 11, 14, false, K_ARROW, () -> { scroll -= 3; clampScroll(); });
+            click("v", rx + rw - 12, listY + listH - 14, 11, 14, false, K_ARROW, () -> { scroll += 3; clampScroll(); });
+        } else {
+            int half = (rw - 6) / 2, x2 = rx + half + 6;
+            click("Theme: " + AuctionHud.theme().name(), rx, py + 28, half, 16, false, K_NORMAL,
+                    () -> Config.I.aucTheme = Math.floorMod(Config.I.aucTheme + 1, AuctionHud.THEMES.length));
+            click("Board: " + Config.I.aucBoard, x2, py + 28, half, 16, false, K_NORMAL,
+                    () -> Config.I.aucBoard = Config.I.aucBoard % 5 + 1);
+            click("Bid alerts", rx, py + 50, half, 12, Config.I.aucAlerts, K_TOGGLE, () -> Config.I.aucAlerts = !Config.I.aucAlerts);
+            click("-", x2, py + 48, 16, 16, false, K_ARROW, () -> Config.I.aucHudScale = Math.max(5, Config.I.aucHudScale - 1));
+            click("+", rx + rw - 16, py + 48, 16, 16, false, K_ARROW, () -> Config.I.aucHudScale = Math.min(20, Config.I.aucHudScale + 1));
+            int size = Config.I.aucHoloSize;
+            click("Item size " + size / 10 + "x", rx, py + 68, half, 16, false, K_NORMAL,
+                    () -> Config.I.aucHoloSize = size >= 120 ? 20 : size + 20);
+            click(Config.I.aucHoloFlat ? "Item: flat" : "Item: 3D", x2, py + 68, half, 16, false, K_NORMAL,
+                    () -> Config.I.aucHoloFlat = !Config.I.aucHoloFlat);
+            click("Test bid", rx, py + 88, half, 16, false, K_NORMAL, AuctionHud::testBid);
+            click("Test win", x2, py + 88, half, 16, false, K_NORMAL, AuctionHud::testWin);
+            click("+15s", rx, py + 108, half, 16, false, K_NORMAL, () -> {
+                var a = ChimiMenuClient.auction;
+                if (a != null) a.extend(15);
+            });
+            click("Cancel auction", x2, py + 108, half, 16, false, K_NORMAL, ChimiMenuClient::cancelAuction);
+            nameBox = field(rx, searchY, rw, displayName, v -> displayName = v);
+        }
+    }
+
+    /** A clickable area; it is drawn later by drawBtn. */
+    private void click(String label, int x, int y, int w, int h, boolean active, int kind, Runnable r) {
+        addWidget(Button.builder(Component.empty(), b -> { r.run(); Config.save(); rebuildWidgets(); }).bounds(x, y, w, h).build());
+        btns.add(new Btn(label, x, y, w, h, active, kind));
+    }
+
+    private EditBox field(int x, int y, int w, String value, java.util.function.Consumer<String> onChange) {
+        EditBox b = new EditBox(font, x + 5, y + 5, w - 10, 10, Component.empty());
+        b.setBordered(false);
+        b.setMaxLength(64);
+        b.setValue(value);
+        b.setResponder(onChange);
+        addRenderableWidget(b);
+        return b;
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (shownRunning != running()) rebuildWidgets();
+    }
+
+    // ---------- draw ----------
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
+        AuctionHud.Theme th = AuctionHud.theme();
+        Entry sel = selected();
+        box(g, px, py, pw, ph, th.border(), th.bg());
+        g.text(font, "Timmy's Auction", lx, py + 10, th.accent());
+
+        box(g, lx, slotY, 20, 20, th.border(), FIELD_BG);
+        if (sel != null) g.item(sel.stack(), lx + 2, slotY + 2);
+        g.text(font, fit(sel != null ? sel.name() : "Pick an item", lw - 26), lx + 24, slotY + 4, 0xFFFFFFFF);
+
+        g.text(font, "Duration", lx, durY - 9, DIMC);
+        box(g, lx, durY, lw, 18, th.border(), FIELD_BG);
+        g.text(font, "Min bid", lx, amtY - 9, DIMC);
+        box(g, lx, amtY, boxHalf, 18, th.border(), FIELD_BG);
+        g.text(font, "Amount", lx + boxHalf + 6, amtY - 9, DIMC);
+        box(g, lx + boxHalf + 6, amtY, boxHalf, 18, th.border(), FIELD_BG);
+
         // right column
         if (!showOptions) drawList(g, mx, my, th, sel);
         else {
@@ -351,7 +488,7 @@ public class AuctionScreen extends Screen {
     }
 
     @Override
-    public void removed() { MenuScale.restore(); super.removed(); }
+    public void removed() { Config.save(); MenuScale.restore(); super.removed(); }
 
     @Override
     public boolean isPauseScreen() { return false; }
